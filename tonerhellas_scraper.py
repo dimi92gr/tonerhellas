@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TonerHellas.com → XML → FTP → WP All Import
-=============================================
-1. Scrape κατηγορία (τίτλος, SKU, τιμή, διαθεσιμότητα)
-2. XML εξαγωγή
-3. FTP upload στο WordPress server
-4. WP All Import τραβάει αυτόματα
-
-pip install requests beautifulsoup4 lxml
-
-Χρήση:
-    python tonerhellas_scraper.py              (scrape + FTP upload)
-    python tonerhellas_scraper.py --no-upload  (μόνο scrape, χωρίς FTP)
-    python tonerhellas_scraper.py --setup      (ρύθμιση καθημερινής εκτέλεσης)
+TonerHellas.com Scraper → XML → FTP Upload
+(GitHub Actions version - FTP handled by Python)
 """
 
 import requests
@@ -21,46 +10,21 @@ from bs4 import BeautifulSoup
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 import re
-import sys
 import os
+import sys
 import time
 import ftplib
 from datetime import datetime
-from pathlib import Path
 
-
-# ══════════════════════════════════════════════════════════════════
-#  ΡΥΘΜΙΣΕΙΣ — ΑΛΛΑΞΕ ΕΔΩ
-# ══════════════════════════════════════════════════════════════════
-
-# URL κατηγορίας
 URL = "https://www.tonerhellas.com/analosima-ektipoton/toner/?filter_symbatothta=%cf%83%cf%85%ce%bc%ce%b2%ce%b1%cf%84%cf%8c"
-
-# FTP στοιχεία
-FTP_HOST = "185.25.23.17"           # π.χ. ftp.e-avgoustis.gr
-FTP_PORT = 21
-FTP_USER = "avgou_333249"
-FTP_PASS = "mTt2Bm#5fW%tjo4m"
-FTP_PATH = "/public_html/wp-content/uploads/wpallimport/files/"
-FTP_FILENAME = "tonerhellas_toner_symbata.xml"
-
-# Καθυστέρηση μεταξύ σελίδων (δευτερόλεπτα)
 DELAY = 1.5
-
-# Όνομα τοπικού XML
-OUTPUT_NAME = "tonerhellas_toner_symbata"
-
-# ══════════════════════════════════════════════════════════════════
-
-SCRIPT_DIR = Path(__file__).parent
+OUTPUT_DIR = "output"
+OUTPUT_FILE = "tonerhellas_toner_symbata.xml"
+FTP_REMOTE_DIR = "/public_html/wp-content/uploads/wpallimport/files/"
 
 
 def log(msg):
-    ts = datetime.now().strftime("%H:%M:%S")
-    line = f"[{ts}] {msg}"
-    print(line)
-    with open(SCRIPT_DIR / "tonerhellas_log.txt", "a", encoding="utf-8") as f:
-        f.write(f"{datetime.now().strftime('%Y-%m-%d')} {line}\n")
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
 
 
 def parse_price(text):
@@ -71,9 +35,7 @@ def parse_price(text):
     return float(m.group(1)) if m else 0.0
 
 
-# ══════════════════════════════════════════════════════════════════
-#  1. SCRAPING
-# ══════════════════════════════════════════════════════════════════
+# ── SCRAPING ──
 
 def scrape_page(session, url):
     resp = session.get(url)
@@ -85,7 +47,6 @@ def scrape_page(session, url):
         p = {"title": "", "url": "", "sku": "", "price": "",
              "price_num": 0.0, "availability": "Σε απόθεμα", "image": ""}
 
-        # Τίτλος + URL
         t = item.find(class_="wd-entities-title")
         if t:
             a = t.find("a")
@@ -93,14 +54,12 @@ def scrape_page(session, url):
                 p["title"] = a.get_text(strip=True)
                 p["url"] = a.get("href", "")
 
-        # SKU
         btn = item.find("a", class_=re.compile(r"add-to-cart"))
         if btn:
             p["sku"] = btn.get("data-product_sku", "")
         if not p["sku"]:
             p["sku"] = item.get("data-id", "")
 
-        # Τιμή
         ps = item.find("span", class_="price")
         if ps:
             ins = ps.find("ins")
@@ -115,13 +74,11 @@ def scrape_page(session, url):
                 p["price"] = bdi.get_text(strip=True)
                 p["price_num"] = parse_price(p["price"])
 
-        # Διαθεσιμότητα
         if "outofstock" in " ".join(item.get("class", [])):
             p["availability"] = "Εξαντλημένο"
         if item.find("span", class_=re.compile(r"out-of-stock")):
             p["availability"] = "Εξαντλημένο"
 
-        # Εικόνα
         img_a = item.find("a", class_="product-image-link")
         if img_a:
             img = img_a.find("img")
@@ -161,7 +118,6 @@ def scrape_all(session):
 
     for pg in range(2, total + 1):
         time.sleep(DELAY)
-
         if "?" in URL:
             base, params = URL.split("?", 1)
             url = f"{base.rstrip('/')}/page/{pg}/?{params}"
@@ -179,9 +135,7 @@ def scrape_all(session):
     return all_p
 
 
-# ══════════════════════════════════════════════════════════════════
-#  2. XML EXPORT
-# ══════════════════════════════════════════════════════════════════
+# ── XML ──
 
 def to_xml(products, output_file):
     in_s = sum(1 for p in products if p["availability"] == "Σε απόθεμα")
@@ -192,6 +146,7 @@ def to_xml(products, output_file):
     root.set("count", str(len(products)))
     root.set("in_stock", str(in_s))
     root.set("out_of_stock", str(out_s))
+    root.set("source", "tonerhellas.com")
 
     for p in products:
         pr = ET.SubElement(root, "product")
@@ -209,105 +164,98 @@ def to_xml(products, output_file):
         f.write(pretty)
 
 
-# ══════════════════════════════════════════════════════════════════
-#  3. FTP UPLOAD
-# ══════════════════════════════════════════════════════════════════
+# ── FTP UPLOAD ──
 
-def upload_ftp(local_file):
-    log(f"FTP Upload → {FTP_HOST}...")
+def upload_ftp(local_file, host, user, password):
+    log(f"FTP σύνδεση → {host}...")
+
     try:
         ftp = ftplib.FTP()
-        ftp.connect(FTP_HOST, FTP_PORT, timeout=30)
-        ftp.login(FTP_USER, FTP_PASS)
+        ftp.connect(host, 21, timeout=30)
+        log(f"  ✓ Σύνδεση OK")
+    except Exception as e:
+        log(f"  ✗ Αδύνατη σύνδεση στο {host}: {e}")
+        return False
 
-        # Πήγαινε στο φάκελο
-        try:
-            ftp.cwd(FTP_PATH)
-        except:
-            dirs = FTP_PATH.strip("/").split("/")
-            cur = "/"
-            for d in dirs:
-                cur = cur.rstrip("/") + "/" + d
-                try:
-                    ftp.cwd(cur)
-                except:
+    try:
+        ftp.login(user, password)
+        log(f"  ✓ Login OK (user: {user})")
+    except Exception as e:
+        log(f"  ✗ Login FAILED (user: {user}): {e}")
+        log(f"    Ελέγξτε τα FTP_USER και FTP_PASS secrets στο GitHub!")
+        ftp.quit()
+        return False
+
+    # Δοκίμασε να μπεις στο φάκελο
+    try:
+        ftp.cwd(FTP_REMOTE_DIR)
+        log(f"  ✓ Φάκελος: {FTP_REMOTE_DIR}")
+    except:
+        log(f"  ⚠ Ο φάκελος {FTP_REMOTE_DIR} δεν υπάρχει, δοκιμάζω εναλλακτικά...")
+        # Δοκίμασε χωρίς /public_html
+        alt_dirs = [
+            "/httpdocs/wp-content/uploads/wpallimport/files/",
+            "/wp-content/uploads/wpallimport/files/",
+            "/www/wp-content/uploads/wpallimport/files/",
+            "/htdocs/wp-content/uploads/wpallimport/files/",
+        ]
+        found = False
+        for alt in alt_dirs:
+            try:
+                ftp.cwd(alt)
+                log(f"  ✓ Φάκελος (alt): {alt}")
+                found = True
+                break
+            except:
+                continue
+
+        if not found:
+            # Δοκίμασε να δημιουργήσεις τον φάκελο
+            log(f"  Δοκιμή δημιουργίας φακέλου...")
+            try:
+                dirs = FTP_REMOTE_DIR.strip("/").split("/")
+                cur = "/"
+                for d in dirs:
+                    cur = cur.rstrip("/") + "/" + d
                     try:
-                        ftp.mkd(cur)
                         ftp.cwd(cur)
                     except:
-                        pass
+                        ftp.mkd(cur)
+                        ftp.cwd(cur)
+                log(f"  ✓ Δημιουργήθηκε: {FTP_REMOTE_DIR}")
+            except Exception as e:
+                log(f"  ✗ Αδύνατη δημιουργία φακέλου: {e}")
+                # Upload στο root
+                log(f"  → Upload στο root directory")
+                try:
+                    ftp.cwd("/")
+                except:
+                    pass
 
+    # Upload
+    try:
         with open(local_file, "rb") as f:
-            ftp.storbinary(f"STOR {FTP_FILENAME}", f)
-
-        ftp.quit()
+            ftp.storbinary(f"STOR {OUTPUT_FILE}", f)
         size = os.path.getsize(local_file)
-        log(f"✓ Upload OK! ({size:,} bytes)")
+        log(f"  ✓ Upload OK! ({size:,} bytes) → {OUTPUT_FILE}")
+        ftp.quit()
         return True
     except Exception as e:
-        log(f"✗ FTP σφάλμα: {e}")
+        log(f"  ✗ Upload FAILED: {e}")
+        ftp.quit()
         return False
 
 
-# ══════════════════════════════════════════════════════════════════
-#  4. SCHEDULED TASK
-# ══════════════════════════════════════════════════════════════════
-
-def setup_task():
-    script_path = os.path.abspath(__file__)
-    python_path = sys.executable
-    task_name = "TonerHellas_Daily_Sync"
-
-    print()
-    print("=" * 55)
-    print("  Ρύθμιση καθημερινής εκτέλεσης")
-    print("=" * 55)
-    print(f"\n  Python: {python_path}")
-    print(f"  Script: {script_path}\n")
-
-    run_time = input("  Ώρα εκτέλεσης (π.χ. 06:00): ").strip() or "06:00"
-
-    cmd = (
-        f'schtasks /create /tn "{task_name}" '
-        f'/tr "\"{python_path}\" \"{script_path}\"" '
-        f'/sc daily /st {run_time} /f'
-    )
-
-    print(f"\n  {cmd}\n")
-    if input("  Δημιουργία; (y/n): ").strip().lower() == "y":
-        os.system(cmd)
-        print(f"\n  ✓ Θα τρέχει κάθε μέρα στις {run_time}")
-        print(f"  Διαγραφή: schtasks /delete /tn \"{task_name}\" /f")
-    else:
-        print("  Ακυρώθηκε.")
-
-
-# ══════════════════════════════════════════════════════════════════
-#  MAIN
-# ══════════════════════════════════════════════════════════════════
+# ── MAIN ──
 
 def main():
-    print()
-    print("=" * 55)
-    print("  TonerHellas → XML → FTP → WP All Import")
-    print("=" * 55)
-    print()
-
-    if "--setup" in sys.argv:
-        setup_task()
-        return
-
-    no_upload = "--no-upload" in sys.argv
-
-    # Ελεγχος FTP config
-    if not no_upload and "ΒΑΛΕ" in FTP_HOST:
-        log("⚠ Συμπλήρωσε τα FTP στοιχεία στο πάνω μέρος του script!")
-        log("  Θα τρέξει μόνο scrape χωρίς upload.")
-        no_upload = True
+    log("=" * 55)
+    log("TonerHellas Scraper START")
+    log("=" * 55)
 
     start = time.time()
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # Session
     session = requests.Session()
     session.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -315,7 +263,7 @@ def main():
         "Accept-Language": "el-GR,el;q=0.9,en;q=0.8",
     })
 
-    # ── SCRAPE ──
+    # Scrape
     products = scrape_all(session)
 
     if not products:
@@ -324,36 +272,33 @@ def main():
 
     in_s = sum(1 for p in products if p["availability"] == "Σε απόθεμα")
     out_s = sum(1 for p in products if p["availability"] == "Εξαντλημένο")
-    today = datetime.now().strftime("%Y%m%d")
 
-    # ── XML ──
-    xml_stable = SCRIPT_DIR / f"{OUTPUT_NAME}.xml"
-    to_xml(products, str(xml_stable))
+    # XML
+    xml_path = os.path.join(OUTPUT_DIR, OUTPUT_FILE)
+    to_xml(products, xml_path)
+    log(f"✓ XML: {xml_path}")
+    log(f"Σύνολο: {len(products)} | Απόθεμα: {in_s} | Εξαντλημένα: {out_s}")
 
-    xml_backup = SCRIPT_DIR / f"{OUTPUT_NAME}_{today}.xml"
-    to_xml(products, str(xml_backup))
+    # FTP Upload
+    ftp_host = os.environ.get("FTP_HOST", "")
+    ftp_user = os.environ.get("FTP_USER", "")
+    ftp_pass = os.environ.get("FTP_PASS", "")
 
-    log(f"\n✓ XML: {xml_stable}")
-    log(f"✓ Backup: {xml_backup}")
-
-    # ── FTP UPLOAD ──
-    if no_upload:
-        log("\nΠαράλειψη FTP upload.")
+    if ftp_host and ftp_user and ftp_pass:
+        log("")
+        success = upload_ftp(xml_path, ftp_host, ftp_user, ftp_pass)
+        if not success:
+            log("⚠ FTP upload απέτυχε! Το XML δημιουργήθηκε τοπικά.")
+            sys.exit(1)
     else:
         log("")
-        if upload_ftp(str(xml_stable)):
-            log(f"\n✓ Το XML είναι online!")
-            log(f"  Βάλε στο WP All Import αυτό το URL:")
-            log(f"  https://SITE-SOY.gr/wp-content/uploads/wpallimport/files/{FTP_FILENAME}")
+        log("⚠ FTP credentials δεν βρέθηκαν (environment variables)")
+        log("  Βεβαιωθείτε ότι τα secrets FTP_HOST, FTP_USER, FTP_PASS")
+        log("  είναι σωστά ρυθμισμένα στο GitHub repository.")
 
-    # ── ΑΝΑΦΟΡΑ ──
     elapsed = time.time() - start
-    print()
-    log(f"{'='*55}")
-    log(f"ΟΛΟΚΛΗΡΩΘΗΚΕ!")
-    log(f"Σύνολο: {len(products)} | Απόθεμα: {in_s} | Εξαντλημένα: {out_s}")
-    log(f"Χρόνος: {int(elapsed//60)}λ {int(elapsed%60)}δ")
-    log(f"{'='*55}")
+    log(f"\nΧρόνος: {int(elapsed//60)}λ {int(elapsed%60)}δ")
+    log("=" * 55)
 
 
 if __name__ == "__main__":
